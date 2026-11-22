@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.*
+APIKey.txt
+data/
+*.log
+/model.json
+/OriginalDocuments/
+/AGENTS.md
+/演示视频/*
+!/演示视频/软件造价评估工作台_操作实录_20261121_1.5倍速_无声.mp4

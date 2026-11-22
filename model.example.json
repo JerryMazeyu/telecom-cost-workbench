@@ -1,0 +1,6 @@
+{
+  "models": [
+    { "slug": "glm-5.3" },
+    { "slug": "glm-5-turbo" }
+  ]
+}
