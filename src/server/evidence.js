@@ -1,3 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
+import { rankText, tokens } from './relevance.js';
+
 function chunks(content, size = 760) {
   return content.split(/\n+|(?<=[；。！？])(?=\S)/u)
     .map((line) => line.trim()).filter(Boolean).flatMap((line) => {
@@ -7,8 +10,32 @@ function chunks(content, size = 760) {
     });
 }
 
-export function buildEvidence(runId, prompt, attachments, notes, history) {
-  const sources = [];
+export async function selectHistory(query, history) {
+  if (!query.trim() || !history.length) return [];
+  await setImmediate();
+  const candidates = history.flatMap((run) => {
+    const original = run.sources?.filter(({ kind }) => ['需求', '附件正文', '图像解析'].includes(kind)) || [];
+    const excerpts = original.length ? original : chunks(run.prompt).map((text) => ({ text, locator: '历史用户需求' }));
+    return excerpts.map((source) => ({ run, source }));
+  });
+  const selected = new Map();
+  const seen = new Set();
+  for (const { item: { run, source } } of rankText(query, candidates, ({ source }) => source.text).slice(0, 35)) {
+    if (seen.has(source.text)) continue;
+    if (!selected.has(run.id)) {
+      if (selected.size >= 4) continue;
+      selected.set(run.id, { createdAt: run.createdAt, sources: [] });
+    }
+    const saved = selected.get(run.id).sources;
+    if (saved.length >= 3) continue;
+    seen.add(source.text);
+    saved.push(source);
+  }
+  return [...selected.values()];
+}
+
+export function buildEvidence(runId, prompt, attachments, notes, history, existing = []) {
+  const sources = existing;
   const warnings = [];
 
   const append = (sections, properties, limit, maxParts = 160) => {
@@ -49,9 +76,7 @@ export function buildEvidence(runId, prompt, attachments, notes, history) {
   if (notes) append([{ locator: '人工维护的项目记忆', content: notes }], { kind: '项目记忆', title: '项目记忆' }, 4000);
   for (const previous of history) {
     const date = new Date(previous.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
-    append([{ content: previous.prompt, locator: date }], { kind: '历史需求', title: '历史用户需求' }, 1800, 24);
-    const relevant = previous.sources.filter(({ kind }) => ['附件正文', '图像解析'].includes(kind)).slice(0, 8);
-    for (const source of relevant) {
+    for (const source of previous.sources) {
       append([{ locator: `${date} · ${source.locator}`, content: source.text }], {
         kind: '历史需求', title: source.title, attachmentId: source.attachmentId, attachmentRunId: source.attachmentRunId,
       }, 760, 4);
@@ -66,18 +91,10 @@ export function addImageEvidence(sources, images, descriptions, runId) {
     if (!description?.text) continue;
     sources.push({
       id: `R${sources.length + 1}`, kind: '图像解析', title: file.name,
-      locator: '智谱视觉模型提取 · 待人工核对', text: description.text,
-      attachmentId: file.id, attachmentRunId: runId,
+      locator: [file.locator, '智谱视觉模型提取 · 待人工核对'].filter(Boolean).join(' · '), text: description.text,
+      attachmentId: file.originalId || file.id, attachmentRunId: runId, ...(file.originalId ? { derivedImage: true } : {}),
     });
   }
-}
-
-function tokens(value) {
-  const words = value.normalize('NFKC').toLowerCase().match(/\p{Script=Han}+|[a-z0-9][a-z0-9.-]*/gu) || [];
-  return words.flatMap((word) => {
-    if (!/^\p{Script=Han}{2}/u.test(word)) return [word];
-    return Array.from({ length: word.length - 1 }, (_, index) => word.slice(index, index + 2));
-  });
 }
 
 function indexKnowledge(entries, includeDemo) {

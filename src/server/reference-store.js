@@ -1,9 +1,11 @@
 import { VECTOR_MODEL, VECTOR_SIZE } from './embeddings.js';
+import { extractRelations } from './knowledge-graph.js';
 
 export function referenceStore(db, transaction) {
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const run = (sql, ...params) => db.prepare(sql).run(...params);
+  const migrateGraph = !one("SELECT 1 FROM settings WHERE key='knowledge_graph_v1'");
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS knowledge_files (
@@ -34,7 +36,29 @@ export function referenceStore(db, transaction) {
     );
     CREATE INDEX IF NOT EXISTS knowledge_fragments_material ON knowledge_fragments(knowledgeId, materialId, page);
     CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_vectors USING vec0(embedding float[${VECTOR_SIZE}] distance_metric=cosine);
+    CREATE TABLE IF NOT EXISTS knowledge_edges (
+      fragmentId INTEGER NOT NULL REFERENCES knowledge_fragments(id) ON DELETE CASCADE,
+      subject TEXT NOT NULL, relation TEXT NOT NULL, object TEXT NOT NULL, evidence TEXT NOT NULL,
+      PRIMARY KEY (fragmentId, subject, relation, object)
+    );
+    CREATE INDEX IF NOT EXISTS knowledge_edges_subject ON knowledge_edges(subject);
+    CREATE INDEX IF NOT EXISTS knowledge_edges_object ON knowledge_edges(object);
   `);
+
+  function writeEdges(fragmentId, text) {
+    for (const { subject, relation, object, evidence } of extractRelations(text)) {
+      run('INSERT OR IGNORE INTO knowledge_edges VALUES (?,?,?,?,?)', fragmentId, subject, relation, object, evidence);
+    }
+  }
+  if (migrateGraph) transaction(() => {
+    for (const { id, text } of all('SELECT id,text FROM knowledge_fragments')) writeEdges(id, text);
+    run("INSERT OR IGNORE INTO settings VALUES ('knowledge_graph_v1','true')");
+  });
+
+  const availableFragments = `FROM knowledge_fragments f JOIN knowledge k ON k.id=f.knowledgeId
+    WHERE f.model=? AND k.enabled=1 AND (? OR k.kind<>'模拟案例')`;
+  const fragmentFields = `f.id AS fragmentId,f.knowledgeId,f.materialId,f.digest,f.page,f.layer,f.fileName,
+    f.format,f.text,f.sourceUrl,k.title,k.kind,k.source`;
 
   function deleteFragments(filter, ...params) {
     const rows = all(`SELECT id FROM knowledge_fragments WHERE ${filter}`, ...params);
@@ -48,7 +72,8 @@ export function referenceStore(db, transaction) {
       INSERT INTO knowledge_fragments(knowledgeId,materialId,digest,page,layer,fileName,format,sourceUrl,text,model)
       VALUES (?,?,?,?,?,?,?,?,?,?)
     `, knowledgeId, id, digest, item.page, item.layer, name, format, sourceUrl, item.text, VECTOR_MODEL);
-    run('INSERT INTO knowledge_vectors(rowid,embedding) VALUES (?,?)', BigInt(row.lastInsertRowid), vector);
+    if (vector) run('INSERT INTO knowledge_vectors(rowid,embedding) VALUES (?,?)', BigInt(row.lastInsertRowid), vector);
+    writeEdges(row.lastInsertRowid, item.text);
   }
 
   return {
@@ -62,10 +87,13 @@ export function referenceStore(db, transaction) {
       const index = one('SELECT * FROM knowledge_indexes WHERE knowledgeId=? AND materialId=? AND digest=? AND model=?', ...args, VECTOR_MODEL);
       const chunks = one('SELECT COUNT(*) AS total FROM knowledge_fragments WHERE knowledgeId=? AND materialId=? AND digest=? AND model=?', ...args, VECTOR_MODEL).total;
       const analyses = one('SELECT COUNT(*) AS total FROM knowledge_interpretations WHERE knowledgeId=? AND materialId=? AND digest=?', ...args).total;
-      return { index: index || null, chunks, analyses };
+      const vectors = one(`SELECT COUNT(*) AS total FROM knowledge_fragments f JOIN knowledge_vectors v ON v.rowid=f.id
+        WHERE f.knowledgeId=? AND f.materialId=? AND f.digest=? AND f.model=?`, ...args, VECTOR_MODEL).total;
+      return { index: index || null, chunks, analyses, vectors };
     },
     indexedChunkCount(knowledgeId) {
-      return one('SELECT COUNT(*) AS total FROM knowledge_fragments WHERE knowledgeId=? AND model=?', knowledgeId, VECTOR_MODEL).total;
+      return one(`SELECT COUNT(*) AS total FROM knowledge_fragments f JOIN knowledge_vectors v ON v.rowid=f.id
+        WHERE f.knowledgeId=? AND f.model=?`, knowledgeId, VECTOR_MODEL).total;
     },
     browseKnowledgeIndex({ knowledgeId, layer, page }) {
       const pageSize = 20;
@@ -115,7 +143,7 @@ export function referenceStore(db, transaction) {
         const args = [material.knowledgeId, material.id, material.digest, page];
         deleteFragments("knowledgeId=? AND materialId=? AND page=? AND layer='vision'", args[0], args[1], page);
         run('INSERT OR REPLACE INTO knowledge_interpretations VALUES (?,?,?,?,?)', ...args, JSON.stringify(result));
-        if (vector) writeFragment(material, { page, layer: 'vision', text: chunk }, vector);
+        writeFragment(material, { page, layer: 'vision', text: chunk }, vector);
       });
     },
     clearKnowledgeVectors(knowledgeId) {
@@ -124,13 +152,22 @@ export function referenceStore(db, transaction) {
     hasKnowledgeVectors(includeDemo) {
       return Boolean(one(`
         SELECT 1 FROM knowledge_fragments f JOIN knowledge k ON k.id=f.knowledgeId
+        JOIN knowledge_vectors v ON v.rowid=f.id
         WHERE f.model=? AND k.enabled=1 AND (? OR k.kind<>'模拟案例') LIMIT 1
       `, VECTOR_MODEL, Number(includeDemo)));
     },
+    knowledgePassages(includeDemo) {
+      return all(`SELECT ${fragmentFields} ${availableFragments} ORDER BY f.id`, VECTOR_MODEL, Number(includeDemo));
+    },
+    knowledgeNeighbors(names, includeDemo) {
+      const marks = names.map(() => '?').join(',');
+      return all(`SELECT * FROM knowledge_edges WHERE fragmentId IN (SELECT f.id ${availableFragments})
+        AND (subject IN (${marks}) OR object IN (${marks})) ORDER BY relation='同段出现', fragmentId LIMIT 64`,
+      VECTOR_MODEL, Number(includeDemo), ...names, ...names);
+    },
     nearestKnowledge(vector, includeDemo) {
       return all(`
-        SELECT f.knowledgeId, f.materialId, f.digest, f.page, f.layer, f.fileName, f.format,
-               f.text, f.sourceUrl, k.title, k.kind, k.source, k.updatedAt,
+        SELECT ${fragmentFields},
                vec_distance_cosine(v.embedding, ?) AS distance
         FROM knowledge_vectors v JOIN knowledge_fragments f ON v.rowid=f.id
         JOIN knowledge k ON k.id=f.knowledgeId

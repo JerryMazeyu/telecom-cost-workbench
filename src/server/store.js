@@ -231,7 +231,7 @@ export function openStore(filename, defaults) {
       return () => updates.off(id, listener);
     },
     history(projectId) {
-      return all("SELECT id, createdAt, prompt, mode, snapshot FROM runs WHERE projectId=? AND status='completed' ORDER BY rowid DESC LIMIT 4", projectId)
+      return all("SELECT id, createdAt, prompt, mode, snapshot FROM runs WHERE projectId=? AND status='completed' ORDER BY rowid DESC LIMIT 24", projectId)
         .map(({ snapshot, ...row }) => ({ ...row, ...decode(snapshot) }));
     },
     knowledge(activeOnly = false) {

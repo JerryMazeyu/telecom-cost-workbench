@@ -219,3 +219,14 @@
 @media (prefers-reduced-motion: reduce) {
   .stream-cursor { animation: none; }
 }
+.qa-turn { padding: 20px; margin-bottom: 16px; }
+.qa-turn h2 { font-size: 1.125rem; margin: 0 0 12px; }
+.qa-turn label { display: block; margin-bottom: 8px; }
+.qa-turn .prompt-input { width: 100%; margin-bottom: 12px; }
+.qa-turn select { padding: 6px 10px; color: inherit; background: #181c2a; border: 1px solid #39415a; border-radius: 6px; }
+.qa-conclusions { padding-inline-start: 22px; }
+.qa-conclusions li + li { margin-top: 14px; }
+.qa-conclusions p { margin: 0 0 6px; }
+.risk-inputs { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 8px; }
+.risk-inputs label { min-width: 140px; }
+.risk-inputs input { display: block; width: 100%; margin-top: 5px; }

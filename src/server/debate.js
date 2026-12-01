@@ -79,7 +79,7 @@ function revisedProposal(output, review, sources) {
 export async function runDebate({ snapshot, prompt, step, infer, deliver, skip }) {
   const { audit, report, sources, parameters, parameterBasis } = snapshot;
   const context = {
-    latestRequest: prompt, evidence: sources, parameters, parameterBasis,
+    latestRequest: prompt, evidence: sources, parameters, parameterBasis, knowledgeRelations: report.knowledgeRelations || [],
     weights: Object.fromEntries(Object.entries(TYPES).map(([type, { weight }]) => [type, weight])),
   };
   const proposal = () => ({ scope: report.scope, rows: report.rows, cost: report.cost, warnings: report.warnings });

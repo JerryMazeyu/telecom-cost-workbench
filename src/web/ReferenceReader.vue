@@ -21,7 +21,7 @@ const imageUrl = computed(() => page.value && base.value ? '/api' + base.value +
 const slide = computed(() => ['ppt', 'pptx'].includes(material.value?.format));
 const vision = computed(() => props.config.agents?.vision);
 const canAnalyze = computed(() => page.value && page.value.preview !== 'text');
-const canIndex = computed(() => page.value && page.value.preview !== 'image');
+const canIndex = computed(() => Boolean(page.value));
 
 async function load() {
   const revision = ++version;
@@ -79,7 +79,10 @@ async function runAction(action) {
   actionError.value = '';
   try {
     const result = await request(path, { method: 'POST' });
-    if (revision === version) page.value = { ...page.value, ...result };
+    if (revision === version) {
+      page.value = { ...page.value, ...result };
+      if (result.indexWarning) actionError.value = result.indexWarning;
+    }
   } catch (problem) {
     if (revision === version) actionError.value = problem.message;
   } finally {

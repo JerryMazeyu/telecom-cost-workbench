@@ -1,18 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { extname, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { extname, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { TextDecoder } from 'node:util';
 import mammoth from 'mammoth';
-import { getDocumentProxy } from 'unpdf';
 import { InputError } from './config.js';
+import { drawPdfPage, inspectPdfPage, withPdf } from './pdf.js';
+import { readScannedPages } from './ocr.js';
+import { attachFigureContext, csvSections, spreadsheetSections, tableSections, wordTables } from './tables.js';
 
 const textTypes = { '.txt': 'text/plain', '.md': 'text/markdown', '.csv': 'text/csv' };
 const imageTypes = { '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
 const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const maxText = 45000;
-const pdfAssets = import.meta.resolve('pdfjs-dist/package.json');
-const pdfDirectory = (name) => fileURLToPath(new URL(`./${name}/`, pdfAssets)).split(sep).join('/');
+export const xlsxType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 export function originalName(value) {
   let name = value;
@@ -32,30 +33,46 @@ function matchesImage(data, mime) {
   return data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP';
 }
 
-async function pdfSections(data) {
-  const pdf = await getDocumentProxy(Uint8Array.from(data), {
-    isEvalSupported: false,
-    useWorkerFetch: false,
-    cMapUrl: pdfDirectory('cmaps'),
-    cMapPacked: true,
-    standardFontDataUrl: pdfDirectory('standard_fonts'),
-  });
-  try {
-    if (pdf.numPages > 100) throw new InputError('PDF 页数上限为 100 页。');
+async function pdfSections(data, cacheRoot, maxPages, recognize, visuals) {
+  return withPdf(data, async (pdf) => {
+    if (pdf.numPages > maxPages) throw new InputError(`PDF 页数上限为 ${maxPages} 页。`);
     const pages = [];
+    const scanned = [];
+    const visualCandidates = [];
     for (let num = 1; num <= pdf.numPages; num += 1) {
-      const page = await pdf.getPage(num);
-      const text = await page.getTextContent();
-      const content = text.items.map((part) => 'str' in part ? part.str + (part.hasEOL ? '\n' : '') : '').join('').trim();
-      if (content) pages.push({ locator: `第 ${num} 页`, content });
+      const { text, tables, hasImage } = await inspectPdfPage(pdf, num, Boolean(visuals) && visualCandidates.length < 4);
+      if (text) pages.push({ page: num, locator: `第 ${num} 页`, content: text, layer: 'text' });
+      if (!text || (text.length < 12 && !tables.length)) scanned.push(num);
+      if (hasImage || tables.length) visualCandidates.push(num);
+      for (const [index, table] of tables.entries()) {
+        pages.push(...tableSections(table, `第 ${num} 页 · 表 ${index + 1}`).map((section) => ({ ...section, page: num })));
+      }
     }
-    return pages;
-  } finally {
-    await pdf.loadingTask.destroy();
-  }
+    for (const { page, text, tables = [] } of await recognize(pdf, scanned, cacheRoot)) {
+      const native = pages.findIndex((section) => section.page === page && section.layer === 'text');
+      if (native >= 0) pages.splice(native, 1);
+      pages.push({ page, locator: `第 ${page} 页 · OCR 待核对`, content: text, layer: 'ocr' });
+      for (const [index, table] of tables.entries()) {
+        pages.push(...tableSections(table, `第 ${page} 页 · OCR 表 ${index + 1} · 待核对`)
+          .map((section) => ({ ...section, page })));
+      }
+    }
+    if (visuals) {
+      for (const num of [...new Set([...scanned, ...visualCandidates])].slice(0, 4)) {
+        const image = await drawPdfPage(pdf, num);
+        if (image.length <= 5 * 1024 * 1024) visuals.push({
+          locator: `第 ${num} 页`, mime: 'image/png', data: image,
+          pageText: pages.filter(({ page }) => page === num).map(({ content }) => content).join('\n').slice(0, 2000),
+        });
+      }
+    }
+    return pages.sort((a, b) => a.page - b.page);
+  });
 }
 
-export async function describeUpload(file, { textOnly = false } = {}) {
+export async function describeUpload(file, {
+  textOnly = false, cacheRoot = join(tmpdir(), 'telecost-ocr'), recognize = readScannedPages, includeVisual = false,
+} = {}) {
   const { buffer: data } = file;
   const name = originalName(file.originalname);
   const extension = extname(name).toLowerCase();
@@ -68,6 +85,7 @@ export async function describeUpload(file, { textOnly = false } = {}) {
 
   let mime;
   let sections;
+  const visuals = [];
   try {
     if (Object.hasOwn(textTypes, extension)) {
       mime = textTypes[extension];
@@ -78,14 +96,31 @@ export async function describeUpload(file, { textOnly = false } = {}) {
         content = new TextDecoder('gb18030', { fatal: true }).decode(data);
       }
       if (/\u0000/.test(content)) throw new InputError(`请上传可读的文本文件（${name}）。`);
-      sections = [{ locator: '正文', content: content.trim() }];
+      sections = extension === '.csv' ? csvSections(content) : [{ locator: '正文', content: content.trim() }];
+    } else if (extension === '.xlsx') {
+      mime = xlsxType;
+      sections = await spreadsheetSections(data);
     } else if (extension === '.docx') {
       mime = docxType;
       const doc = await mammoth.extractRawText({ buffer: data });
-      sections = [{ locator: '正文', content: doc.value.trim() }];
+      const html = await mammoth.convertToHtml({ buffer: data }, {
+        convertImage: mammoth.images.imgElement(async (image) => {
+          if (includeVisual && visuals.length < 4 && Object.values(imageTypes).includes(image.contentType)) {
+            const bytes = await image.readAsBuffer();
+            if (bytes.length <= 5 * 1024 * 1024) {
+              const number = visuals.length;
+              visuals.push({ locator: `文档插图 ${number + 1}`, mime: image.contentType, data: bytes });
+              return { src: '', 'data-figure': String(number) };
+            }
+          }
+          return { src: '' };
+        }),
+      });
+      attachFigureContext(html.value, visuals);
+      sections = [...wordTables(html.value), { locator: '正文', content: doc.value.trim() }];
     } else if (extension === '.pdf') {
       mime = 'application/pdf';
-      sections = await pdfSections(data);
+      sections = await pdfSections(data, cacheRoot, 100, recognize, includeVisual ? visuals : null);
     } else {
       throw new InputError(`暂不支持这个文件格式（${name}）。`);
     }
@@ -94,7 +129,8 @@ export async function describeUpload(file, { textOnly = false } = {}) {
     throw new InputError(`无法读取 ${name}，请确认文件内容和扩展名。`);
   }
   const length = sections.reduce((total, page) => total + page.content.length, 0);
-  if (!length) throw new InputError(`${name} 无可提取文本。扫描件可转换为图片后在评估工作台上传。`);
+  if (!length && !visuals.length) throw new InputError(`${name} 无可提取内容，请检查原件清晰度。`);
   if (length > maxText) throw new InputError(`${name} 的正文超过 ${maxText} 字，请拆分后上传。`);
-  return { id, name, mime, data, sections };
+  const visualPages = visuals.map((item, index) => ({ ...item, name, originalId: id, id: `${id}-${index + 1}` }));
+  return { id, name, mime, data, sections, visualPages };
 }

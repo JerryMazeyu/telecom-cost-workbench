@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { AUDIT_ROUNDS_PER_BATCH, stagesFor } from '../domain.js';
 import { runDebate } from './debate.js';
-import { addImageEvidence, buildEvidence, retrieveKnowledge } from './evidence.js';
+import { addImageEvidence, buildEvidence, selectHistory } from './evidence.js';
 import { demoSizing, normalizeRows, price, riskList, short, strings } from './estimate.js';
 import { ModelError, parseObject } from './models.js';
 import { publicStatement, skills } from './skills.js';
@@ -117,7 +117,17 @@ function modelInference(client, append, publishStatement = true) {
   };
 }
 
-export async function executeStrictAudit({ record, snapshot, prompt, store, client }) {
+async function addRiskForecast(report, predictRisk) {
+  if (!report.cost || !predictRisk) return;
+  try {
+    const forecast = await predictRisk(report.cost);
+    if (forecast) report.riskForecast = forecast;
+  } catch {
+    report.warnings.push('历史风险服务暂不可用，本轮保留造价测算。');
+  }
+}
+
+export async function executeStrictAudit({ record, snapshot, prompt, store, client, predictRisk }) {
   const { audit } = snapshot;
   const { append, save, step, deliver, skip } = stageRunner(record, snapshot, store, true);
   const compute = modelInference(client, append, false);
@@ -129,6 +139,7 @@ export async function executeStrictAudit({ record, snapshot, prompt, store, clie
       infer: (stage, input, maxTokens) => compute(stage, input, { maxTokens }),
     });
     if (passed) {
+      await addRiskForecast(snapshot.report, predictRisk);
       audit.approved = true;
       save('completed');
       return;
@@ -142,17 +153,19 @@ export async function executeStrictAudit({ record, snapshot, prompt, store, clie
   save('audit_pending');
 }
 
-export async function executeRun({ record, snapshot, prompt, mode, files, project, history, knowledge, store, client, searchVectors }) {
+export async function executeRun({ record, snapshot, prompt, mode, files, project, history, store, client, retrieveKnowledge, predictRisk }) {
   const live = mode === 'live';
   const { stages, report } = snapshot;
   const memoryEnabled = project?.useMemory ?? true;
-  const prior = memoryEnabled ? history : [];
   const notes = memoryEnabled ? project?.notes || '' : '';
-  snapshot.memory = { enabled: memoryEnabled, priorTurns: prior.length, notesUsed: Boolean(notes) };
-  const { sources, warnings } = buildEvidence(record.id, prompt, files, notes, prior);
+  snapshot.memory = { enabled: memoryEnabled, priorTurns: 0, notesUsed: Boolean(notes) };
+  const { sources, warnings } = buildEvidence(record.id, prompt, files, notes, []);
   snapshot.sources = sources;
   report.warnings.push(...warnings);
-  const images = files.filter(({ mime }) => mime.startsWith('image/'));
+  const images = [
+    ...files.filter(({ mime }) => mime.startsWith('image/')),
+    ...files.flatMap((file) => file.visualPages || []).slice(0, 4),
+  ];
   const { append, deliver, save, skip, step } = stageRunner(record, snapshot, store, live);
 
   const infer = modelInference(client, append);
@@ -160,7 +173,8 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
   try {
     if (live && images.length) {
       await step('vision', async (stage) => {
-        const output = await infer(stage, { prompt, files: images.map(({ id, name }) => ({ id, name })) }, {
+        const output = await infer(stage, { prompt, files: images.map(({ id, name, locator, pageText }) =>
+          ({ id, name, locator, pageText })) }, {
           images: images.map(({ id, mime, data }) => ({ id, dataUrl: `data:${mime};base64,${data.toString('base64')}` })),
           maxTokens: 4600,
         });
@@ -178,9 +192,15 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
       if (images.length) report.warnings.push('离线演示已保存原图，估算未使用图像内容。');
     }
 
+    if (memoryEnabled) {
+      const query = sources.filter(({ kind }) => kind !== '项目记忆').map(({ text }) => text).join(' ').slice(0, 18000);
+      const prior = await selectHistory(query, history);
+      snapshot.memory.priorTurns = prior.length;
+      buildEvidence(record.id, '', [], '', prior, sources);
+    }
     await step('scope', async (stage) => {
       if (live) {
-        const output = await infer(stage, { latestRequest: prompt, evidence: sources, previousAssessment: prior[0]?.report?.scope || null });
+        const output = await infer(stage, { latestRequest: prompt, evidence: sources });
         const summary = short(output.summary, 1500);
         requireShape(summary, '范围摘要');
         report.scope = {
@@ -206,24 +226,17 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
         '软件开发 成本度量 电信 规模 工作量 生产率 NESMA FP 功能点',
         report.scope.summary, ...report.scope.inclusions, ...sources.slice(0, 30).map(({ text }) => text),
       ].join(' ');
-      const lexical = retrieveKnowledge(query, knowledge, { includeDemo: !live });
-      let pages = [];
-      try {
-        pages = await searchVectors(query, !live);
-      } catch {
-        report.warnings.push('本地向量检索暂不可用，本轮使用文字检索。');
-      }
-      const results = pages.length ? [...pages.slice(0, 3), ...lexical.slice(0, 3)]
-        .map((result, index) => ({ ...result, id: `K${index + 1}` })) : lexical;
+      const { hits: results, relations } = await retrieveKnowledge(query, !live);
       sources.push(...results);
+      if (relations.length) report.knowledgeRelations = relations;
       await deliver(stage, results.map((source) => `[${source.id}] ${source.title} · ${source.locator}`));
-      if (pages.length) return `向量检索命中 ${Math.min(3, pages.length)} 个原页片段，另有 ${Math.min(3, lexical.length)} 条文字资料命中。`;
       return results.length ? `命中 ${results.length} 条资料，已保存对应片段和出处。` : '当前启用的资料中无相关片段。';
     });
 
     await step('sizing', async (stage) => {
       const output = live
-        ? await infer(stage, { scope: report.scope, latestRequest: prompt, evidence: sources }, { maxTokens: 6500 })
+        ? await infer(stage, { scope: report.scope, latestRequest: prompt, evidence: sources,
+          knowledgeRelations: report.knowledgeRelations || [] }, { maxTokens: 6500 })
         : demoSizing(prompt, sources);
       requireShape(Array.isArray(output.rows), '功能点明细');
       const proposal = { ...normalizeRows(output, sources), statement: short(output.statement, 2000) };
@@ -251,7 +264,7 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
     });
 
     if (snapshot.audit) {
-      await executeStrictAudit({ record, snapshot, prompt, store, client });
+      await executeStrictAudit({ record, snapshot, prompt, store, client, predictRisk });
       return;
     }
 
@@ -279,6 +292,7 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
       }
       return `已给出结论，包含 ${report.review.risks.length} 项复核风险。`;
     });
+    if (live) await addRiskForecast(report, predictRisk);
     save('completed');
   } catch (error) {
     if (!(error instanceof ModelError)) console.error('Workflow failed', record.id, error.name);

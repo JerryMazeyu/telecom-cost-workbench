@@ -40,6 +40,11 @@ export function exportMarkdown(run, title) {
       ...list(report.review.risks.map(({ title, detail, level }) => `[${level}] ${title} · ${detail}`)),
       ...list(report.review.questions.map((question) => `待确认 · ${question}`)), '');
   }
+  if (report.riskForecast) {
+    const { probability, modelId, sampleCount } = report.riskForecast;
+    const estimate = probability === null ? '超出训练范围，无法估计。' : `估计超支概率 ${num.format(probability * 100)}%。`;
+    out.push('## 历史超支预测', '', estimate, `依据 ${sampleCount} 个历史项目，模型 ${modelId}。`, '');
+  }
   if (report.warnings.length) out.push('## 已记录的限制', '', ...list(report.warnings), '');
   if (report.debate) {
     const debate = report.debate;

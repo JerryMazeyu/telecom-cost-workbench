@@ -88,11 +88,21 @@ async function save() {
       body.set('entry', JSON.stringify(draft.value));
       body.set('file', pendingFile.value);
     }
-    await request('/knowledge' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body });
+    const hasOriginal = Boolean(pendingFile.value);
+    const saved = await request('/knowledge' + (id ? '/' + id : ''), { method: id ? 'PUT' : 'POST', body });
     draft.value = null;
     pendingFile.value = null;
+    savedMessage.value = hasOriginal ? '资料已保存，正在建立索引…' : '资料已保存。';
+    if (hasOriginal) {
+      try {
+        const { results } = await request('/knowledge/' + saved.id + '/index', { method: 'POST' });
+        const problems = results.flatMap(({ name, error: issue, indexWarning }) => issue || indexWarning ? [name + ' · ' + (issue || indexWarning)] : []);
+        savedMessage.value = problems.length ? '资料已保存。' + problems.join('。') : '资料和索引已保存。';
+      } catch (problem) {
+        savedMessage.value = '资料已保存。' + problem.message + ' 可在资料页重试建索引。';
+      }
+    }
     await load();
-    savedMessage.value = '资料已保存。';
   } catch (problem) {
     formError.value = problem.message;
   } finally {
@@ -139,7 +149,7 @@ async function remove() {
   <div class="page-heading">
     <div><h1>知识库</h1><p>浏览标准、行业数据与项目原件，并检索定位到页的知识片段。</p></div>
     <div class="page-actions">
-      <button class="button secondary" type="button" @click="showSearch = true"><Search :size="16" />语义检索</button>
+      <button class="button secondary" type="button" @click="showSearch = true"><Search :size="16" />资料检索</button>
       <button class="button primary" type="button" @click="edit()"><Plus :size="17" />添加资料</button>
     </div>
   </div>

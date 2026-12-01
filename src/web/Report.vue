@@ -114,6 +114,11 @@ function showEvidence(id) {
               <div v-for="item in PARAMETERS" :key="item.id"><dt>{{ item.label }}</dt><dd>{{ fmt(run.parameters[item.id]) }} {{ item.unit }}</dd></div>
             </dl>
             <p class="muted basis-line">参数依据 · {{ run.parameterBasis }}</p>
+            <p v-if="report.riskForecast?.probability != null">
+              历史超支概率估计 {{ fmt(report.riskForecast.probability * 100) }}%
+              <span class="muted"> · {{ fmt(report.riskForecast.sampleCount) }} 个历史项目 · 模型 {{ report.riskForecast.modelId }}</span>
+            </p>
+            <p v-else-if="report.riskForecast" class="muted">当前测算超出历史风险模型的训练范围。</p>
           </div>
         </details>
 
@@ -160,7 +165,7 @@ function showEvidence(id) {
 
   <Dialog v-if="source" :title="source.id + ' · ' + source.title" wide @close="source = null">
     <p class="muted source-locator"><BookOpen :size="16" />{{ source.kind }} · {{ source.locator }}</p>
-    <div v-if="source.kind === '图像解析' && source.attachmentId" class="evidence-image">
+    <div v-if="source.kind === '图像解析' && source.attachmentId && !source.derivedImage" class="evidence-image">
       <img :src="fileUrl(source.attachmentRunId, source.attachmentId)" :alt="source.title">
     </div>
     <blockquote class="evidence-text">{{ source.text }}</blockquote>

@@ -6,6 +6,7 @@ import { canContinueAudit, hasPassedAudit, KNOWLEDGE_KINDS, MAX_FILES, MAX_FILE_
 import { InputError, parameterBasis, readLocalModels, stringField, validateAgent, validateConfig } from './config.js';
 import { VECTOR_MODEL } from './embeddings.js';
 import { exportMarkdown } from './export.js';
+import { answerQuestion, questionQuery, searchKnowledge } from './knowledge-query.js';
 import { createModelClient, ModelError } from './models.js';
 import { createReferences, MAX_REFERENCE_SIZE, referencePageLabel, referenceUpload } from './references.js';
 import { openStore } from './store.js';
@@ -40,13 +41,26 @@ function checkedKnowledge(body, hasFile = false) {
   };
 }
 
-export function createApp({ root, database, local = readLocalModels(root), client = createModelClient(local.credentials), embed }) {
+export function createApp({ root, database, local = readLocalModels(root), client = createModelClient(local.credentials), embed, risk }) {
   const app = express();
   const store = openStore(database, local.defaults);
   const references = createReferences({ root, store, client, embed });
   const dist = join(root, 'dist');
   let running = 0;
   let checking = false;
+  let answering = 0;
+  const retrieve = (query, includeDemo = false) => searchKnowledge(query, { store, references, includeDemo });
+  const assessmentLimit = Math.min(16, Math.max(2, Number.parseInt(process.env.COST_ASSESSMENT_CONCURRENCY, 10) || 2));
+  async function riskResponse(path, options) {
+    if (!risk) throw new InputError('历史风险服务暂不可用。', 503);
+    const response = await risk.call(path, options);
+    return { status: response.status, data: await response.json() };
+  }
+  const predictOptions = (input) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  const predictRisk = risk && (async ({ points, days, base }) => {
+    const result = await riskResponse('predict', predictOptions({ functionPoints: points, plannedDays: days, plannedCost: base }));
+    return result.status === 200 ? result.data : null;
+  });
 
   function startAssessment(res, record, execute) {
     running += 1;
@@ -114,6 +128,22 @@ export function createApp({ root, database, local = readLocalModels(root), clien
   }, express.json({ limit: '256kb' }));
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
+  app.get('/api/risk/status', async (_req, res) => {
+    const { status, data } = await riskResponse('status');
+    res.status(status).json(data);
+  });
+  app.post('/api/risk/predict', async (req, res) => {
+    const { status, data } = await riskResponse('predict', predictOptions(req.body));
+    res.status(status).json(data);
+  });
+  app.post('/api/risk/import', async (req, res) => {
+    if (!req.is('text/csv')) throw new InputError('请上传 UTF-8 CSV。', 415);
+    if (Number(req.get('content-length')) > 128 * 1024 * 1024) throw new InputError('历史项目 CSV 超过 128 MB。', 413);
+    const { status, data } = await riskResponse('import', {
+      method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: req, duplex: 'half',
+    });
+    res.status(status).json(data);
+  });
   app.get('/api/config', (_req, res) => sendConfig(res));
   app.put('/api/config', (req, res) => {
     store.saveConfig(validateConfig(req.body));
@@ -169,16 +199,16 @@ export function createApp({ root, database, local = readLocalModels(root), clien
     res.set('Content-Type', file.mime).send(Buffer.from(file.data));
   });
   app.post('/api/runs/:id/continue-audit', (req, res) => {
-    if (running >= 2 || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
+    if (running >= assessmentLimit || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
     const run = requireRun(req.params.id);
     if (!canContinueAudit(run)) throw new InputError('当前记录无法继续审计。', 409);
     const agents = run.stages.filter(({ id }) => ['challenge', 'rebuttal'].includes(id));
     if (agents.some(({ agent }) => !local.credentials[agent?.protocol])) throw new InputError('审计继续执行所需的智谱接口密钥不可用。');
     const resumed = store.resumeAudit(run.id);
-    startAssessment(res, resumed.record, () => executeStrictAudit({ ...resumed, store, client }));
+    startAssessment(res, resumed.record, () => executeStrictAudit({ ...resumed, store, client, predictRisk }));
   });
   app.post('/api/runs', upload.array('files', MAX_FILES), async (req, res) => {
-    if (running >= 2 || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
+    if (running >= assessmentLimit || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
     const body = req.body || {};
     const config = store.config();
     const projectId = stringField(body.projectId ?? '', '项目编号', 40);
@@ -191,21 +221,23 @@ export function createApp({ root, database, local = readLocalModels(root), clien
     if (!['live', 'demo'].includes(mode)) throw new InputError('请选择有效的运行模式。');
     if (workflow === 'debate' && mode !== 'live') throw new InputError('严格模式需要使用智谱 API，才能由两位 Agent 审计和修订。');
     if (!prompt && !req.files?.length) throw new InputError('请填写需求或上传附件。');
-    const files = await Promise.all((req.files || []).map((file) => describeUpload(file)));
+    const cacheRoot = join(root, 'data', 'knowledge-cache');
+    const files = await Promise.all((req.files || []).map((file) =>
+      describeUpload(file, { cacheRoot, includeVisual: mode === 'live' })));
     if (mode === 'live') {
-      const necessary = MODEL_STAGES.filter(({ id }) => id !== 'vision' || files.some(({ mime }) => mime.startsWith('image/')));
+      const necessary = MODEL_STAGES.filter(({ id }) => id !== 'vision'
+        || files.some(({ mime, visualPages }) => mime.startsWith('image/') || visualPages?.length));
       if (necessary.some(({ id }) => !local.credentials[config.agents[id].protocol])) {
         throw new InputError('本轮使用的接口缺少服务端密钥。可完成配置后重试，或选择离线演示。');
       }
     }
-    if (running >= 2 || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
+    if (running >= assessmentLimit || checking) throw new InputError('当前评估队列已满或正在测试连接，请稍候。', 409);
     const project = projectId ? requireProject(projectId) : null;
     const history = project?.useMemory ? store.history(projectId) : [];
-    const knowledge = store.knowledge(true);
     const snapshot = initialSnapshot(config, parameterBasis(config), workflow);
     const record = store.beginRun({ projectId, title, prompt, mode, snapshot, attachments: files });
     startAssessment(res, record, () => executeRun({
-      record, snapshot, prompt, mode, files, project, history, knowledge, store, client, searchVectors: references.search,
+      record, snapshot, prompt, mode, files, project, history, store, client, retrieveKnowledge: retrieve, predictRisk,
     }));
   });
 
@@ -233,7 +265,30 @@ export function createApp({ root, database, local = readLocalModels(root), clien
   });
   app.post('/api/knowledge/search', async (req, res) => {
     const query = stringField(req.body?.query, '检索问题', 640, true);
-    res.json({ model: VECTOR_MODEL, hits: await references.search(query) });
+    res.json({ model: VECTOR_MODEL, ...await retrieve(query) });
+  });
+  app.post('/api/knowledge/ask', async (req, res) => {
+    const question = stringField(req.body?.question, '问题', 640, true);
+    const earlier = req.body?.earlier ?? [];
+    if (!Array.isArray(earlier) || earlier.length > 5) throw new InputError('最多可提交五轮前文。');
+    const history = earlier.map((value) => ({
+      question: stringField(typeof value === 'string' ? value : value?.question, '前文问题', 640, true),
+      summary: stringField(value?.summary ?? '', '前文摘要', 900),
+    }));
+    const mode = req.body?.mode ?? 'local';
+    if (!['local', 'live'].includes(mode)) throw new InputError('请选择有效的问答模式。');
+    const agent = mode === 'live' ? store.config().agents.scope : null;
+    if (mode === 'live' && !local.credentials[agent?.protocol]) throw new InputError('请配置需求分析 Agent 的模型接口。', 409);
+    if (answering >= 4) throw new InputError('当前问答请求较多，请稍后重试。', 429);
+    answering += 1;
+    try {
+      const query = questionQuery(question, history);
+      const retrieval = await retrieve(query);
+      const conclusions = await answerQuestion({ question, query, earlier: history, retrieval, client, agent });
+      res.json({ ...retrieval, conclusions });
+    } finally {
+      answering -= 1;
+    }
   });
   app.get('/api/knowledge/:id', async (req, res) => {
     const entry = requireKnowledge(req.params.id);
@@ -252,6 +307,19 @@ export function createApp({ root, database, local = readLocalModels(root), clien
   });
   app.post('/api/knowledge/:id/materials/:material/index', async (req, res) => {
     res.json(await references.index(await requireMaterial(req)));
+  });
+  app.post('/api/knowledge/:id/index', async (req, res) => {
+    const entry = requireKnowledge(req.params.id);
+    const results = [];
+    for (const material of await references.list(entry)) {
+      try {
+        const result = await references.index(await references.asset(entry, material.id));
+        results.push({ id: material.id, name: material.name, ...result });
+      } catch (error) {
+        results.push({ id: material.id, name: material.name, error: error instanceof InputError ? error.message : '建立索引失败。' });
+      }
+    }
+    res.json({ results });
   });
   app.post('/api/knowledge/:id/materials/:material/pages/:page/analyze', async (req, res) => {
     const agent = store.config().agents.vision;

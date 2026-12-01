@@ -26,7 +26,7 @@ async function find() {
 </script>
 
 <template>
-  <Dialog title="语义检索" wide @close="emit('close')">
+  <Dialog title="资料检索" wide @close="emit('close')">
     <form class="reference-search-form" @submit.prevent="find">
       <input v-model="query" maxlength="640" aria-label="检索问题" placeholder="例如 电信软件开发生产率和上海开发人月费率">
       <button class="button primary" type="submit" :disabled="busy || !query.trim()">
@@ -35,12 +35,12 @@ async function find() {
     </form>
     <p v-if="error" class="notice danger" role="alert">{{ error }}</p>
     <div v-if="result" class="reference-hits">
-      <p class="muted" role="status">找到 {{ result.hits.length }} 个原页片段 · 本地向量模型 {{ result.model }}</p>
+      <p class="muted" role="status">找到 {{ result.hits.length }} 个资料片段<span v-if="result.vectorAvailable"> · {{ result.model }}</span></p>
       <p v-if="!result.hits.length" class="muted">可打开已启用的资料并建立索引。</p>
-      <a v-for="hit in result.hits" :key="hit.knowledgeId + hit.materialId + hit.page"
+      <a v-for="hit in result.hits" :key="hit.id"
         class="reference-hit" :href="knowledgeLink(hit.knowledgeId, hit.materialId, hit.page, hit.digest)">
         <div class="reference-hit-title"><strong>{{ hit.title }}</strong><ArrowUpRight :size="16" /></div>
-        <small>{{ hit.locator }}</small>
+        <small>{{ hit.locator }} · {{ hit.methods.join('、') }}</small>
         <p>{{ hit.text }}</p>
       </a>
     </div>

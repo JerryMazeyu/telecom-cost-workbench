@@ -80,7 +80,7 @@ export const PARAMETERS = [
 ];
 
 export const KNOWLEDGE_KINDS = ['标准与方法', '行业基准', '参考资料', '项目知识', '模拟案例'];
-export const REFERENCE_LAYERS = { text: '原页提取正文', ocr: 'OCR 文字 · 待核对', vision: '模型图文解读 · 待复核' };
+export const REFERENCE_LAYERS = { text: '原页提取正文', ocr: 'OCR 文字 · 待核对', vision: '模型图文解读 · 待复核', table: '表格行' };
 
 export const DEMO = {
   title: '政企宽带装维工单',
@@ -102,7 +102,7 @@ export const STATUS = {
   failed: '失败', interrupted: '已中断', audit_pending: '待审计通过',
 };
 
-export const ACCEPTED_FILES = '.txt,.md,.csv,.docx,.pdf,.png,.jpg,.jpeg,.webp';
+export const ACCEPTED_FILES = '.txt,.md,.csv,.xlsx,.docx,.pdf,.png,.jpg,.jpeg,.webp';
 export const MAX_FILE_SIZE = 5 * 1024 * 1024;
 export const MAX_FILES = 4;
 

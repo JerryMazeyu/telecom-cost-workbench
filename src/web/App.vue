@@ -1,6 +1,6 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue';
-import { Activity, BookOpen, ChevronRight, ClipboardList, Cpu, Database, Folder, Layers, LayoutDashboard, Plus, SlidersHorizontal } from '@lucide/vue';
+import { Activity, BookOpen, ChevronRight, ClipboardList, Cpu, Database, Folder, Layers, LayoutDashboard, MessageCircle, Plus, SlidersHorizontal } from '@lucide/vue';
 import { Breadcrumb as ABreadcrumb, BreadcrumbItem as ABreadcrumbItem, Button as AButton, ConfigProvider as AConfigProvider, theme } from 'ant-design-vue';
 import { request, workbenchLink } from './api.js';
 import Workspace from './Workspace.vue';
@@ -9,12 +9,16 @@ import Knowledge from './Knowledge.vue';
 import ReferenceReader from './ReferenceReader.vue';
 import Settings from './Settings.vue';
 import VectorIndex from './VectorIndex.vue';
+import KnowledgeAnswers from './KnowledgeAnswers.vue';
+import Risk from './Risk.vue';
 
 const menus = [
   { id: 'workspace', label: '评估工作台', icon: LayoutDashboard },
   { id: 'history', label: '评估记录', icon: ClipboardList },
   { id: 'knowledge', label: '知识库', icon: BookOpen },
+  { id: 'answers', label: '知识问答', icon: MessageCircle },
   { id: 'vectors', label: '向量库', icon: Database },
+  { id: 'risk', label: '历史风险', icon: Activity },
   { id: 'settings', label: '系统配置', icon: SlidersHorizontal },
 ];
 
@@ -134,7 +138,9 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', onNavigation));
           <History v-else-if="route.page === 'history'" />
           <ReferenceReader v-else-if="route.page === 'knowledge' && route.projectId" :route="route" :config="config" />
           <Knowledge v-else-if="route.page === 'knowledge'" />
+          <KnowledgeAnswers v-else-if="route.page === 'answers'" :config="config" />
           <VectorIndex v-else-if="route.page === 'vectors'" :knowledge-id="route.projectId" />
+          <Risk v-else-if="route.page === 'risk'" />
           <Settings v-else :config="config" @save="config = $event" />
         </template>
         <p v-else-if="!error" class="muted" role="status">正在载入工作台…</p>

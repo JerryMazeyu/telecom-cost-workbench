@@ -5,11 +5,12 @@ import { InputError } from './config.js';
 import { localEmbedder, pageChunks } from './embeddings.js';
 import { short, strings } from './estimate.js';
 import { ModelError, parseObject } from './models.js';
-import { readScannedPages } from './ocr.js';
+import { inspectImageText, readScannedPages } from './ocr.js';
 import { officePdf } from './office.js';
-import { drawPdfPage, readPdfPage, withPdf } from './pdf.js';
+import { drawPdfPage, inspectPdfPage, readPdfPage, withPdf } from './pdf.js';
 import { SEED_KNOWLEDGE } from './seed.js';
-import { describeUpload, originalName } from './uploads.js';
+import { describeUpload, originalName, xlsxType } from './uploads.js';
+import { tableSections } from './tables.js';
 
 const formats = {
   pdf: 'application/pdf',
@@ -17,7 +18,7 @@ const formats = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   ppt: 'application/vnd.ms-powerpoint',
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
-  txt: 'text/plain', md: 'text/plain', csv: 'text/plain',
+  txt: 'text/plain', md: 'text/plain', csv: 'text/csv', xlsx: xlsxType,
 };
 
 export const MAX_REFERENCE_SIZE = 40 * 1024 * 1024;
@@ -37,17 +38,22 @@ const isPdf = (bytes) => bytes.subarray(0, 1024).includes(Buffer.from('%PDF-'));
 const slide = (format) => format === 'ppt' || format === 'pptx';
 const image = (mime) => mime.startsWith('image/');
 const office = (format) => format === 'docx' || slide(format);
-export const referencePageLabel = (format, page) => slide(format) ? `第 ${page} 张幻灯片` : `第 ${page} 页`;
+export function referencePageLabel(format, page) {
+  if (slide(format)) return `第 ${page} 张幻灯片`;
+  if (['xlsx', 'csv'].includes(format)) return '表格正文';
+  if (['txt', 'md'].includes(format)) return '原文正文';
+  return `第 ${page} 页`;
+}
 
 export async function referenceUpload(file) {
   const name = originalName(file.originalname);
   const format = formatOf(name);
   const mime = formats[format];
-  if (!Object.hasOwn(formats, format)) throw new InputError('请选择 PDF、Word、PPT、图片或文本资料。');
+  if (!Object.hasOwn(formats, format)) throw new InputError('请选择 PDF、Word、PPT、图片、表格或文本资料。');
   if (!file.buffer.length) throw new InputError('上传的资料文件为空。');
   if (format === 'pdf' && !isPdf(file.buffer)) throw new InputError('文件缺少有效的 PDF 标记。');
   if (image(mime)) await describeUpload(file);
-  if (['docx', 'pptx'].includes(format) && !file.buffer.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) {
+  if (['docx', 'pptx', 'xlsx'].includes(format) && !file.buffer.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]))) {
     throw new InputError('无法识别 Office Open XML 文件。');
   }
   return { id: randomUUID(), data: file.buffer, name, format, mime };
@@ -160,7 +166,8 @@ export function createReferences({ root, store, client, embed = localEmbedder(jo
       }
     }
     const { sections } = await describeUpload({ originalname: material.name, buffer: material.data }, { textOnly: true });
-    return { preview: 'text', text: sections.map(({ content }) => content).join('\n\n') };
+    return { preview: 'text', sections,
+      text: sections.map(({ content, locator, table }) => table ? `${locator}\n${content}` : content).join('\n\n') };
   }
 
   async function readPage(material, number, draw = false) {
@@ -168,7 +175,9 @@ export function createReferences({ root, store, client, embed = localEmbedder(jo
     if (!Number.isInteger(number) || number < 1) throw new InputError('页码无效。');
     if (file.preview !== 'pdf') {
       if (number !== 1) throw new InputError('页码超出原件范围。', 404);
-      return { preview: file.preview, page: 1, pages: 1, text: file.text || '', png: draw ? file.data : undefined };
+      const ocr = file.preview === 'image' ? store.ocrPage(material, number) : '';
+      return { preview: file.preview, page: 1, pages: 1, text: file.text || ocr,
+        ocr: Boolean(ocr), png: draw ? file.data : undefined };
     }
     return withPdf(file.data, async (pdf) => {
       if (number > pdf.numPages) throw new InputError('页码超出原件范围。', 404);
@@ -198,33 +207,62 @@ export function createReferences({ root, store, client, embed = localEmbedder(jo
         const file = await prepared(material);
         const chunks = [];
         const missing = [];
+        const illustrated = [];
         let textPages = 0;
         let ocr = [];
+        const warnings = [];
         const addPage = (text, page, layer = 'text') => {
           for (const part of pageChunks(text)) chunks.push({ page, layer, text: part });
+        };
+        const addTables = (tables, page, fromOcr = false) => {
+          for (const [index, table] of tables.entries()) {
+            const label = fromOcr ? `OCR 表 ${index + 1} · 待核对` : `表 ${index + 1}`;
+            for (const row of tableSections(table, label)) addPage(`${row.locator} · ${row.content}`, page, 'table');
+          }
         };
         let total = 1;
         if (file.preview === 'pdf') {
           total = await withPdf(file.data, async (pdf) => {
             for (let page = 1; page <= pdf.numPages; page += 1) {
-              const text = await readPdfPage(pdf, page);
+              const { text, tables, hasImage } = await inspectPdfPage(pdf, page, illustrated.length < 8);
               if (text.length < 12) missing.push(page);
               else {
                 textPages += 1;
                 addPage(text, page);
+                if (hasImage) illustrated.push(page);
               }
+              addTables(tables, page);
             }
-            ocr = await readScannedPages(pdf, missing, cacheRoot);
-            for (const { text, page } of ocr) addPage(text, page, 'ocr');
+            ocr = await readScannedPages(pdf, [...missing, ...illustrated], cacheRoot).catch((error) => {
+              if (!chunks.length) throw error;
+              warnings.push('扫描或插图 OCR 暂不可用，已入库可读取的原文，可重试 OCR。');
+              return [];
+            });
+            for (const { text, page, tables } of ocr) {
+              addPage(text, page, 'ocr');
+              addTables(tables, page, true);
+            }
             return pdf.numPages;
           });
         } else if (file.preview === 'text') {
           textPages = 1;
-          addPage(file.text, 1);
+          for (const { content, table, locator } of file.sections) {
+            addPage(table ? `${locator} · ${content}` : content, 1, table ? 'table' : 'text');
+          }
+        } else if (file.preview === 'image') {
+          const { text, tables } = await inspectImageText(file.data, cacheRoot);
+          if (text) {
+            ocr = [{ page: 1, text }];
+            addPage(text, 1, 'ocr');
+          }
+          addTables(tables, 1, true);
         }
-        const vectors = await embed(chunks.map(({ text }) => text));
+        const vectors = await embed(chunks.map(({ text }) => text)).catch(() => {
+          warnings.push('向量模型暂不可用，已保存原文片段及图谱，可重试向量入库。');
+          return [];
+        });
         store.rebuildKnowledgeIndex(material, { pages: total, textPages, ocr }, chunks, vectors);
-        return store.knowledgeIndex(material);
+        return { ...store.knowledgeIndex(material), indexWarning: warnings.join(' ') };
       });
     },
     async analyze(material, number, agent) {
@@ -270,8 +308,9 @@ export function createReferences({ root, store, client, embed = localEmbedder(jo
         if (seen.has(ref) || (counts.get(key) || 0) >= 3) continue;
         seen.add(ref);
         counts.set(key, (counts.get(key) || 0) + 1);
-        const layer = { vision: '模型图文解读，待复核', ocr: '扫描识别文字，待核对', text: '原页提取正文' }[hit.layer];
+        const layer = { vision: '模型图文解读，待复核', ocr: '扫描识别文字，待核对', text: '原页提取正文', table: '表格行' }[hit.layer];
         hits.push({
+          fragmentId: hit.fragmentId, distance: hit.distance,
           knowledgeId: hit.knowledgeId, materialId: hit.materialId, digest: hit.digest, page: hit.page,
           title: hit.title, kind: hit.kind, source: hit.sourceUrl || hit.source, text: hit.text,
           locator: `${hit.fileName} · ${referencePageLabel(hit.format, hit.page)} · ${layer}`, layer: hit.layer,
