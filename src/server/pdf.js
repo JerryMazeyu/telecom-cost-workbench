@@ -51,7 +51,7 @@ export async function inspectPdfPage(pdf, pageNumber, detectImages = false) {
   }
 }
 
-export function drawPdfPage(pdf, pageNumber) {
-  return renderPageAsImage(pdf, pageNumber, { width: 1500, canvasImport: () => import('@napi-rs/canvas') })
+export function drawPdfPage(pdf, pageNumber, width = 1500) {
+  return renderPageAsImage(pdf, pageNumber, { width, canvasImport: () => import('@napi-rs/canvas') })
     .then((png) => Buffer.from(png));
 }

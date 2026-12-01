@@ -11,8 +11,15 @@ async function recognize(cacheRoot, useWorker) {
   let worker;
   try {
     worker = await createWorker(['chi_sim', 'eng'], 1, { cachePath });
-    return await useWorker(async (png) => {
-      const { data } = await worker.recognize(png, {}, { text: true, blocks: true });
+    const readImage = async (png) => (await worker.recognize(png, {}, { text: true, blocks: true })).data;
+    return await useWorker(async (png, renderAtLowerResolution) => {
+      let data = await readImage(png);
+      // Re-render from the PDF so the resampling can recover strokes obscured at the first scale.
+      if (renderAtLowerResolution && data.confidence < 90) {
+        const alternate = await readImage(await renderAtLowerResolution());
+        const length = (result) => result.text.replace(/\s/g, '').length;
+        if (alternate.confidence > data.confidence && length(alternate) >= length(data)) data = alternate;
+      }
       const text = data.text.replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, '')
         .replace(/\n{3,}/g, '\n\n').trim();
       const words = (data.blocks || []).flatMap(({ paragraphs }) => paragraphs.flatMap(({ lines }) =>
@@ -35,7 +42,7 @@ export async function readScannedPages(pdf, pages, cacheRoot) {
   return recognize(cacheRoot, async (read) => {
     const output = [];
     for (const page of pages) {
-      const result = await read(await drawPdfPage(pdf, page));
+      const result = await read(await drawPdfPage(pdf, page), () => drawPdfPage(pdf, page, 1100));
       if (result.text) output.push({ page, ...result });
     }
     return output;
