@@ -91,7 +91,7 @@ export function addImageEvidence(sources, images, descriptions, runId) {
     if (!description?.text) continue;
     sources.push({
       id: `R${sources.length + 1}`, kind: '图像解析', title: file.name,
-      locator: [file.locator, '智谱视觉模型提取 · 待人工核对'].filter(Boolean).join(' · '), text: description.text,
+      locator: [file.locator, '造价评估大模型图像提取 · 待人工核对'].filter(Boolean).join(' · '), text: description.text,
       attachmentId: file.originalId || file.id, attachmentRunId: runId, ...(file.originalId ? { derivedImage: true } : {}),
     });
   }

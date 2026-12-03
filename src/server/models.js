@@ -10,7 +10,7 @@ export function createModelClient(credentials, transport = fetch) {
   async function complete(agent, instructions, input, { images = [], maxTokens = 3200, onDelta } = {}) {
     const { protocol, model } = agent;
     const key = credentials[protocol];
-    if (!key) throw new ModelError('服务端尚未配置此接口的智谱 API 密钥。');
+    if (!key) throw new ModelError('服务端尚未配置造价评估大模型对应接口的 API 密钥。');
     const started = Date.now();
     const responses = protocol === 'responses';
     const text = images.length ? [
@@ -42,7 +42,7 @@ export function createModelClient(credentials, transport = fetch) {
       });
     } catch (error) {
       const timedOut = ['AbortError', 'TimeoutError'].includes(error.name);
-      throw new ModelError(timedOut ? `${model} 响应超时，可重新发起评估。` : `连接智谱接口失败，请检查服务端网络。`);
+      throw new ModelError(timedOut ? `${model} 响应超时，可重新发起评估。` : '连接造价评估大模型接口失败，请检查服务端网络。');
     }
 
     if (response.ok && onDelta && response.headers.get('content-type')?.includes('text/event-stream')) {

@@ -69,11 +69,11 @@ async function ask() {
     <div class="page-actions">
       <select v-model="mode" aria-label="问答方式" :disabled="busy">
         <option value="local">本地摘录</option>
-        <option value="live" :disabled="!canUseModel">智谱 API 综合回答</option>
+        <option value="live" :disabled="!canUseModel">造价评估大模型综合回答</option>
       </select>
       <button class="button primary" type="submit" :disabled="busy || !question.trim()">{{ busy ? '正在检索…' : '提问' }}</button>
     </div>
-    <p v-if="mode === 'live'" class="muted">智谱 API 会收到问题、相关前文和命中的资料片段。</p>
+    <p v-if="mode === 'live'" class="muted">造价评估大模型会收到问题、相关前文和命中的资料片段。</p>
     <p v-if="error" class="notice danger" role="alert">{{ error }}</p>
   </form>
 </template>

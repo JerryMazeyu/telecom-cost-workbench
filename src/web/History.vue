@@ -4,6 +4,7 @@ import { ArrowRight, ClipboardList, Plus, Search } from '@lucide/vue';
 import { modeLabel, runWorkflowLabel, STATUS, WORKFLOWS } from '../domain.js';
 import { money, request, timeLabel, workbenchLink } from './api.js';
 
+const props = defineProps({ projectTitles: { type: Map, required: true } });
 const history = ref([]);
 const query = ref('');
 const mode = ref('');
@@ -11,6 +12,7 @@ const workflow = ref('');
 const status = ref('');
 const loading = ref(true);
 const error = ref('');
+const titleOf = (entry) => props.projectTitles.get(entry.projectId) ?? entry.title;
 const workflowKey = (entry) => entry.workflow === 'debate' && !entry.strictAudit ? 'legacy' : entry.workflow || 'serial';
 const hasLegacy = computed(() => history.value.some((entry) => workflowKey(entry) === 'legacy'));
 const visible = computed(() => {
@@ -18,7 +20,7 @@ const visible = computed(() => {
   return history.value.filter((entry) => (!mode.value || entry.mode === mode.value)
     && (!workflow.value || workflowKey(entry) === workflow.value)
     && (!status.value || entry.status === status.value)
-    && (!term || (entry.title + ' ' + entry.preview).toLowerCase().includes(term)));
+    && (!term || (titleOf(entry) + ' ' + entry.preview).toLowerCase().includes(term)));
 });
 onMounted(async () => {
   try {
@@ -44,7 +46,7 @@ onMounted(async () => {
         <option value="">全部评估模式</option><option v-for="(item, id) in WORKFLOWS" :key="id" :value="id">{{ item.label }}</option>
         <option v-if="hasLegacy" value="legacy">历史 Debate</option>
       </select>
-      <select v-model="mode" aria-label="按执行引擎筛选"><option value="">全部引擎</option><option value="live">智谱 API</option><option value="demo">离线演示</option></select>
+      <select v-model="mode" aria-label="按执行引擎筛选"><option value="">全部引擎</option><option value="live">{{ modeLabel('live') }}</option><option value="demo">{{ modeLabel('demo') }}</option></select>
       <select v-model="status" aria-label="按状态筛选"><option value="">全部状态</option>
         <option v-for="value in ['running','completed','audit_pending','failed','interrupted']" :key="value" :value="value">{{ STATUS[value] }}</option>
       </select>
@@ -61,12 +63,12 @@ onMounted(async () => {
         <thead><tr><th scope="col">项目</th><th scope="col">评估模式 / 引擎</th><th scope="col">状态</th><th scope="col">基准成本</th><th scope="col">创建时间</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead>
         <tbody>
           <tr v-for="entry in visible" :key="entry.id">
-            <td><a class="record-link" :href="workbenchLink(entry.projectId, entry.id)">{{ entry.title }}</a><small v-if="entry.preview" class="record-preview">{{ entry.preview }}</small></td>
+            <td><a class="record-link" :href="workbenchLink(entry.projectId, entry.id)">{{ titleOf(entry) }}</a><small v-if="entry.preview" class="record-preview">{{ entry.preview }}</small></td>
             <td>{{ runWorkflowLabel(entry) }}<small>{{ modeLabel(entry.mode) }}</small></td>
             <td><span :class="['tag', 'status-' + entry.status]">{{ STATUS[entry.status] }}</span></td>
             <td>{{ entry.cost === null ? '—' : money(entry.cost) }}<small v-if="entry.cost !== null && entry.strictAudit && entry.status !== 'completed'">草案</small></td>
             <td>{{ timeLabel(entry.createdAt) }}</td>
-            <td><a class="icon-button" :href="workbenchLink(entry.projectId, entry.id)" :aria-label="'查看 ' + entry.title" title="打开评估"><ArrowRight :size="18" /></a></td>
+            <td><a class="icon-button" :href="workbenchLink(entry.projectId, entry.id)" :aria-label="'查看 ' + titleOf(entry)" title="打开评估"><ArrowRight :size="18" /></a></td>
           </tr>
         </tbody>
       </table>

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { Check, LoaderCircle, Plug, Save } from '@lucide/vue';
-import { MODEL_STAGES, PARAMETERS, PROTOCOLS, STAGES, stagesFor } from '../domain.js';
+import { modeLabel, MODEL_STAGES, PARAMETERS, PROTOCOLS, STAGES, stagesFor } from '../domain.js';
 import { request, seconds } from './api.js';
 
 const props = defineProps({ config: Object });
@@ -65,7 +65,7 @@ async function check(id) {
         </span>
       </div>
       <div class="settings-body">
-        <p class="muted settings-help">智谱 API 模式会将参与评估的需求、图像和检索片段发往对应模型。连接测试使用固定测试资料。</p>
+        <p class="muted settings-help">使用造价评估大模型时，参与评估的需求、图像和检索片段会发往对应模型。连接测试使用固定测试资料。</p>
         <div v-for="stage in MODEL_STAGES" :key="stage.id" class="agent-row">
           <div class="agent-title"><h3>{{ stage.label }}</h3><small>{{ stage.skill }}</small>
             <small v-if="stage.id === 'sizing' || stage.id === 'review'" class="agent-role">严格模式 · {{ stage.id === 'sizing' ? '方案 Agent' : '审计 Agent' }}</small>
@@ -89,7 +89,7 @@ async function check(id) {
           <p v-if="results[stage.id]" :class="['agent-result', results[stage.id].ok ? 'success-text' : 'danger-text']" role="status">{{ results[stage.id].text }}</p>
         </div>
         <label class="field default-mode-field">默认执行引擎
-          <select v-model="draft.defaultMode"><option value="live">智谱 API</option><option value="demo">离线演示</option></select>
+          <select v-model="draft.defaultMode"><option value="live">{{ modeLabel('live') }}</option><option value="demo">{{ modeLabel('demo') }}</option></select>
         </label>
       </div>
     </section>

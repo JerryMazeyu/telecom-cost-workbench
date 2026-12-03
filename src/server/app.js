@@ -203,7 +203,7 @@ export function createApp({ root, database, local = readLocalModels(root), clien
     const run = requireRun(req.params.id);
     if (!canContinueAudit(run)) throw new InputError('当前记录无法继续审计。', 409);
     const agents = run.stages.filter(({ id }) => ['challenge', 'rebuttal'].includes(id));
-    if (agents.some(({ agent }) => !local.credentials[agent?.protocol])) throw new InputError('审计继续执行所需的智谱接口密钥不可用。');
+    if (agents.some(({ agent }) => !local.credentials[agent?.protocol])) throw new InputError('继续审计所需的造价评估大模型接口密钥不可用。');
     const resumed = store.resumeAudit(run.id);
     startAssessment(res, resumed.record, () => executeStrictAudit({ ...resumed, store, client, predictRisk }));
   });
@@ -219,7 +219,7 @@ export function createApp({ root, database, local = readLocalModels(root), clien
     const workflow = body.workflow ?? 'serial';
     if (typeof workflow !== 'string' || !Object.hasOwn(WORKFLOWS, workflow)) throw new InputError('请选择有效的协作模式。');
     if (!['live', 'demo'].includes(mode)) throw new InputError('请选择有效的运行模式。');
-    if (workflow === 'debate' && mode !== 'live') throw new InputError('严格模式需要使用智谱 API，才能由两位 Agent 审计和修订。');
+    if (workflow === 'debate' && mode !== 'live') throw new InputError('严格模式需要使用造价评估大模型，才能由两位 Agent 审计和修订。');
     if (!prompt && !req.files?.length) throw new InputError('请填写需求或上传附件。');
     const cacheRoot = join(root, 'data', 'knowledge-cache');
     const files = await Promise.all((req.files || []).map((file) =>
@@ -323,7 +323,7 @@ export function createApp({ root, database, local = readLocalModels(root), clien
   });
   app.post('/api/knowledge/:id/materials/:material/pages/:page/analyze', async (req, res) => {
     const agent = store.config().agents.vision;
-    if (!agent || !local.credentials[agent.protocol]) throw new InputError('请先为图像解析 Agent 配置可用的智谱接口。', 409);
+    if (!agent || !local.credentials[agent.protocol]) throw new InputError('请先为图像解析 Agent 配置可用的造价评估大模型接口。', 409);
     res.json(await references.analyze(await requireMaterial(req), Number(req.params.page), agent));
   });
   app.post('/api/knowledge', originalUpload.single('file'), async (req, res) => {

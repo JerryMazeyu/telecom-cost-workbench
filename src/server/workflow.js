@@ -188,7 +188,7 @@ export async function executeRun({ record, snapshot, prompt, mode, files, projec
         return `已提取 ${count} 张图的可见内容。原图与解析文字已保存。`;
       });
     } else {
-      skip('vision', images.length ? '离线演示跳过图片识别。切换到智谱 API 可解析上传的图片。' : '本轮没有上传图片。');
+      skip('vision', images.length ? '离线演示跳过图片识别。切换到造价评估大模型可解析上传的图片。' : '本轮没有上传图片。');
       if (images.length) report.warnings.push('离线演示已保存原图，估算未使用图像内容。');
     }
 

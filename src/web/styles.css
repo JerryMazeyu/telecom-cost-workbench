@@ -99,8 +99,12 @@ summary::-webkit-details-marker { display: none; }
 .nav-link svg { width: 16px; height: 16px; }
 .recent { margin-top: 20px; padding-top: 14px; border-top: 1px solid #ffffff18; }
 .recent-heading { padding: 0 12px 5px; color: #939eb6; font-size: 12px; }
-.recent-link { min-height: 33px; font-size: 13px; }
+.recent-row { display: flex; align-items: center; gap: 3px; }
+.recent-link { flex: 1; min-width: 0; min-height: 33px; font-size: 13px; }
+.recent-link svg { flex: none; }
 .recent-link span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-rename { color: var(--muted); }
+.recent-rename:hover, .recent-rename:focus-visible { color: white; background: var(--sidebar-hover); }
 .recent-empty { padding: 4px 12px; color: #939eb6; font-size: 12px; }
 
 .app-body { min-width: 0; }

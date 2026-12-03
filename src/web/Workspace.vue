@@ -12,9 +12,10 @@ import RunFeed from './RunFeed.vue';
 import NetworkMap from './NetworkMap.vue';
 import { applyTurnEvent } from '../run-events.js';
 
-const props = defineProps({ route: Object, config: Object, newDraft: Number });
+const props = defineProps({ route: Object, config: Object, newDraft: Number, projectTitle: String });
 const emit = defineEmits(['refresh']);
 const project = ref(null);
+const projectTitle = computed(() => project.value ? props.projectTitle ?? project.value.title : '');
 const selected = ref(null);
 const loading = ref(false);
 const viewError = ref('');
@@ -27,7 +28,7 @@ const workflow = ref('serial');
 const visibleWorkflow = computed(() => selected.value?.workflow || workflow.value);
 const specs = computed(() => selected.value ? stagesForRun(selected.value) : stagesFor(workflow.value));
 const activeSpec = computed(() => specs.value.find((spec) => selected.value?.stages.some((stage) => stage.id === spec.id && stage.status === 'running')));
-const sources = [{ label: '智谱 API', value: 'live' }, { label: '离线演示', value: 'demo' }];
+const sources = ['live', 'demo'].map((value) => ({ label: modeLabel(value), value }));
 const files = ref([]);
 const fileInput = ref(null);
 const composer = ref(null);
@@ -296,7 +297,7 @@ async function restoreDraft() {
 }
 
 function openProject() {
-  manage.value = { title: project.value.title, notes: project.value.notes, useMemory: project.value.useMemory };
+  manage.value = { title: projectTitle.value, notes: project.value.notes, useMemory: project.value.useMemory };
   manageError.value = '';
   confirmDelete.value = false;
 }
@@ -348,7 +349,7 @@ async function removeProject() {
     <header class="workbench-hero">
       <div class="hero-copy">
         <div class="hero-mode"><span></span>{{ selected ? runWorkflowLabel(selected) : workflowLabel(visibleWorkflow) }}</div>
-        <h1>{{ project?.title || '软件造价评估工作台' }}</h1>
+        <h1>{{ projectTitle || '软件造价评估工作台' }}</h1>
         <p>{{ project ? '查阅本轮评估、协作记录与测算依据。' : '从需求与附件出发，追踪每一项功能点、工作量与成本。' }}</p>
         <div class="hero-facts">
           <span><CircuitBoard :size="14" /><b>{{ MODEL_STAGES.length }}</b> 个模型角色</span>
@@ -451,8 +452,8 @@ async function removeProject() {
               </div>
             </div>
             <div v-if="submitError" class="notice danger" role="alert">{{ submitError }}</div>
-            <div v-if="strictNeedsApi" class="notice" role="status">请选择智谱 API 运行严格模式。</div>
-            <div v-if="mode === 'live' && !config.available.responses && !config.available.chat" class="notice">尚未配置智谱 API 密钥。可先运行离线演示。</div>
+            <div v-if="strictNeedsApi" class="notice" role="status">请选择造价评估大模型运行严格模式。</div>
+            <div v-if="mode === 'live' && !config.available.responses && !config.available.chat" class="notice">尚未配置造价评估大模型的 API 密钥。可先运行离线演示。</div>
             <div class="compose-footer">
               <div class="run-controls">
                 <span id="mode-label">执行引擎</span>

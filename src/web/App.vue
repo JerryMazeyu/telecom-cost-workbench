@@ -1,8 +1,9 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue';
-import { Activity, BookOpen, ChevronRight, ClipboardList, Cpu, Database, Folder, Layers, LayoutDashboard, MessageCircle, Plus, SlidersHorizontal } from '@lucide/vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { Activity, BookOpen, ChevronRight, ClipboardList, Cpu, Database, Folder, Layers, LayoutDashboard, MessageCircle, Pencil, Plus, SlidersHorizontal } from '@lucide/vue';
 import { Breadcrumb as ABreadcrumb, BreadcrumbItem as ABreadcrumbItem, Button as AButton, ConfigProvider as AConfigProvider, theme } from 'ant-design-vue';
 import { request, workbenchLink } from './api.js';
+import Dialog from './Dialog.vue';
 import Workspace from './Workspace.vue';
 import History from './History.vue';
 import Knowledge from './Knowledge.vue';
@@ -45,8 +46,14 @@ function locationRoute() {
 const route = ref(locationRoute());
 const config = ref(null);
 const projects = ref([]);
+const projectTitles = computed(() => new Map(projects.value.map(({ id, title }) => [id, title])));
 const error = ref('');
 const newDraft = ref(0);
+const renameTarget = ref(null);
+const renameTitle = ref('');
+const renaming = ref(false);
+const renameError = ref('');
+let projectsVersion = 0;
 
 function onNavigation() {
   const previous = route.value;
@@ -55,10 +62,43 @@ function onNavigation() {
 }
 
 async function loadProjects() {
+  const version = ++projectsVersion;
   try {
-    projects.value = await request('/projects');
+    const result = await request('/projects');
+    if (version === projectsVersion) projects.value = result;
   } catch (problem) {
-    error.value = problem.message;
+    if (version === projectsVersion) error.value = problem.message;
+  }
+}
+
+function openRename(project) {
+  renameTarget.value = project;
+  renameTitle.value = project.title;
+  renameError.value = '';
+}
+
+function closeRename() {
+  if (!renaming.value) renameTarget.value = null;
+}
+
+async function saveRename() {
+  const title = renameTitle.value.trim();
+  if (!title || renaming.value) return;
+  renaming.value = true;
+  renameError.value = '';
+  try {
+    const updated = await request('/projects/' + encodeURIComponent(renameTarget.value.id), {
+      method: 'PATCH', body: { title },
+    });
+    projects.value = projects.value.map((project) => project.id === updated.id
+      ? { ...project, title: updated.title, updatedAt: updated.updatedAt }
+      : project);
+    renameTarget.value = null;
+    void loadProjects();
+  } catch (problem) {
+    renameError.value = problem.message;
+  } finally {
+    renaming.value = false;
   }
 }
 
@@ -108,14 +148,19 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', onNavigation));
       <div class="recent">
         <div class="recent-heading">最近项目</div>
         <p v-if="!projects.length" class="recent-empty">暂无项目</p>
-        <a v-for="project in projects.slice(0, 6)" :key="project.id" :href="workbenchLink(project.id)"
-          :class="['recent-link', { current: route.projectId === project.id && route.page === 'workspace' }]" :title="project.title">
-          <Folder :size="15" /><span>{{ project.title }}</span>
-        </a>
+        <div v-for="project in projects.slice(0, 6)" :key="project.id" class="recent-row">
+          <a :href="workbenchLink(project.id)"
+            :class="['recent-link', { current: route.projectId === project.id && route.page === 'workspace' }]" :title="project.title">
+            <Folder :size="15" /><span>{{ project.title }}</span>
+          </a>
+          <button class="icon-button recent-rename" type="button" :aria-label="'重命名项目 ' + project.title" title="重命名" @click="openRename(project)">
+            <Pencil :size="14" />
+          </button>
+        </div>
       </div>
       <a v-if="config" href="#/settings" class="side-engine">
         <span class="engine-symbol"><Cpu :size="17" /></span>
-        <span><strong>模型服务</strong><small>{{ config.available.chat || config.available.responses ? '智谱 API 已配置' : '离线引擎可用' }}</small></span>
+        <span><strong>模型服务</strong><small>{{ config.available.chat || config.available.responses ? '造价评估大模型已配置' : '离线引擎可用' }}</small></span>
         <ChevronRight :size="14" />
       </a>
     </aside>
@@ -134,8 +179,9 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', onNavigation));
       <main class="main" id="main">
         <div v-if="error" class="notice danger" role="alert">{{ error }} <button class="link-button" @click="bootstrap">重新连接</button></div>
         <template v-if="config">
-          <Workspace v-if="route.page === 'workspace'" :route="route" :config="config" :new-draft="newDraft" @refresh="loadProjects" />
-          <History v-else-if="route.page === 'history'" />
+          <Workspace v-if="route.page === 'workspace'" :route="route" :config="config" :new-draft="newDraft"
+            :project-title="projectTitles.get(route.projectId)" @refresh="loadProjects" />
+          <History v-else-if="route.page === 'history'" :project-titles="projectTitles" />
           <ReferenceReader v-else-if="route.page === 'knowledge' && route.projectId" :route="route" :config="config" />
           <Knowledge v-else-if="route.page === 'knowledge'" />
           <KnowledgeAnswers v-else-if="route.page === 'answers'" :config="config" />
@@ -147,5 +193,18 @@ onBeforeUnmount(() => window.removeEventListener('hashchange', onNavigation));
       </main>
     </div>
   </div>
+
+  <Dialog v-if="renameTarget" title="重命名项目" @close="closeRename">
+    <form class="stack-form" @submit.prevent="saveRename">
+      <label class="field">项目名称
+        <input v-model="renameTitle" required maxlength="70" autofocus :disabled="renaming">
+      </label>
+      <p v-if="renameError" class="notice danger" role="alert">{{ renameError }}</p>
+      <div class="dialog-actions">
+        <button class="button secondary" type="button" :disabled="renaming" @click="closeRename">取消</button>
+        <button class="button primary" type="submit" :disabled="renaming || !renameTitle.trim()">{{ renaming ? '保存中…' : '保存' }}</button>
+      </div>
+    </form>
+  </Dialog>
   </AConfigProvider>
 </template>

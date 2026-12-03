@@ -66,8 +66,8 @@ export const canContinueAudit = (run) => Boolean(run.mode === 'live' && run.audi
   && run.stages.some(({ id, status }) => id === 'pricing' && status === 'completed'));
 
 export const PROTOCOLS = {
-  responses: { label: '智谱 Responses', path: '/api/v1/responses' },
-  chat: { label: '智谱 Chat Completions', path: '/api/paas/v4/chat/completions' },
+  responses: { label: '造价评估大模型 Responses', path: '/api/v1/responses' },
+  chat: { label: '造价评估大模型 Chat Completions', path: '/api/paas/v4/chat/completions' },
 };
 
 export const PARAMETERS = [
@@ -106,4 +106,4 @@ export const ACCEPTED_FILES = '.txt,.md,.csv,.xlsx,.docx,.pdf,.png,.jpg,.jpeg,.w
 export const MAX_FILE_SIZE = 5 * 1024 * 1024;
 export const MAX_FILES = 4;
 
-export const modeLabel = (mode) => mode === 'live' ? '智谱 API' : '离线演示';
+export const modeLabel = (mode) => mode === 'live' ? '造价评估大模型' : '离线演示';
